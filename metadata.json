@@ -1,0 +1,6 @@
+{
+  "name": "SwiftChain QR · 短周期需求感知与极速补货平台",
+  "description": "面向快时尚、新消费与大促场景的短周期需求感知、双轨极速补货、柔性产能协同与快反知识导引平台（11 模块扩展版）。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
