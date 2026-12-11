@@ -1,42 +1,13 @@
 import React, { useMemo, useState } from 'react';
 import { runShortCycleSimulation } from '../utils/qrMath';
-import { Copy, Check, Download, Play, RotateCcw, Terminal, BarChart2, Table2 } from 'lucide-react';
+import {
+  runQrEngineLocally,
+  type PythonChartPayload,
+  type PythonRunResult,
+} from '../utils/qrPythonEngine';
+import { Copy, Check, Download, Play, RotateCcw, Terminal, BarChart2, Table2, Cpu } from 'lucide-react';
 
-interface PythonChartPoint {
-  day: number;
-  demand: number;
-  qr_inv: number;
-  mrp_inv: number;
-  qr_stockout: number;
-  mrp_stockout: number;
-}
-
-interface PythonTransferRow {
-  route: string;
-  sku: string;
-  qty: number;
-  freight_cny: number;
-  net_gain_cny: number;
-}
-
-interface PythonChartPayload {
-  summary: {
-    v_ema_sample: number;
-    qr_service_level: number;
-    mrp_service_level: number;
-    recovered_cny: number;
-  };
-  trajectory: PythonChartPoint[];
-  transfers: PythonTransferRow[];
-}
-
-interface RunResult {
-  exitCode: number;
-  durationMs: number;
-  stdout: string;
-  stderr: string;
-  chartData: PythonChartPayload | null;
-}
+type RunResult = PythonRunResult;
 
 function buildPythonSource(params: {
   baseDemand: number;
@@ -237,6 +208,7 @@ export const ModulePythonEngine: React.FC = () => {
   const [isCustomCode, setIsCustomCode] = useState(false);
   const [running, setRunning] = useState(false);
   const [runResult, setRunResult] = useState<RunResult | null>(null);
+  const [engineMode, setEngineMode] = useState<'server' | 'local'>('server');
   const [outputTab, setOutputTab] = useState<'charts' | 'table' | 'console'>('charts');
 
   const activeCode = isCustomCode ? codeDraft : generatedCode;
@@ -297,6 +269,23 @@ export const ModulePythonEngine: React.FC = () => {
     setIsCustomCode(false);
   };
 
+  const applyResult = (result: RunResult, mode: 'server' | 'local') => {
+    setEngineMode(mode);
+    setRunResult(result);
+    if (result.exitCode !== 0) {
+      setOutputTab('console');
+    } else {
+      setOutputTab(result.chartData ? 'charts' : 'console');
+    }
+  };
+
+  /** 静态部署无后端时，用浏览器内置 Python 兼容引擎在项目内直接算出结果 */
+  const runWithLocalEngine = (): boolean => {
+    const local = runQrEngineLocally(activeCode);
+    applyResult(local, 'local');
+    return local.exitCode === 0;
+  };
+
   const handleRunCode = async () => {
     setRunning(true);
     try {
@@ -307,26 +296,22 @@ export const ModulePythonEngine: React.FC = () => {
       });
       const contentType = res.headers.get('content-type') || '';
       if (!contentType.includes('application/json')) {
-        setRunResult({
-          exitCode: 1,
-          durationMs: 0,
-          stdout: '',
-          stderr: `当前环境未检测到后端 /api/python/run 服务（HTTP ${res.status}）。请点击「复制代码」或「下载 .py」在本地 Python 环境运行。`,
-          chartData: null,
-        });
-        setOutputTab('console');
+        runWithLocalEngine();
         return;
       }
       const data = await res.json();
       if (!res.ok) {
-        setRunResult({
-          exitCode: 1,
-          durationMs: 0,
-          stdout: '',
-          stderr: data.error || '代码运行失败',
-          chartData: null,
-        });
-        setOutputTab('console');
+        if (runWithLocalEngine()) return;
+        applyResult(
+          {
+            exitCode: 1,
+            durationMs: 0,
+            stdout: '',
+            stderr: data.error || '代码运行失败',
+            chartData: null,
+          },
+          'server'
+        );
         return;
       }
 
@@ -346,23 +331,25 @@ export const ModulePythonEngine: React.FC = () => {
         }
       }
 
-      setRunResult({
-        exitCode: data.exitCode ?? 0,
-        durationMs: data.durationMs ?? 0,
-        stdout: cleanedLines.join('\n').trim(),
-        stderr: data.stderr ?? '',
-        chartData,
-      });
-      setOutputTab(chartData ? 'charts' : 'console');
-    } catch (err: unknown) {
-      setRunResult({
-        exitCode: 1,
-        durationMs: 0,
-        stdout: '',
-        stderr: err instanceof Error ? err.message : '网络请求异常',
-        chartData: null,
-      });
-      setOutputTab('console');
+      const exitCode = data.exitCode ?? 0;
+      const stderr: string = data.stderr ?? '';
+      // 后端存在但缺少 Python 解释器时，同样回退到内置引擎
+      if (exitCode !== 0 && /not found|ENOENT|spawn .* ENOENT|无法找到|不是内部或外部命令/i.test(stderr)) {
+        if (runWithLocalEngine()) return;
+      }
+
+      applyResult(
+        {
+          exitCode,
+          durationMs: data.durationMs ?? 0,
+          stdout: cleanedLines.join('\n').trim(),
+          stderr,
+          chartData,
+        },
+        'server'
+      );
+    } catch {
+      runWithLocalEngine();
     } finally {
       setRunning(false);
     }
@@ -401,7 +388,7 @@ export const ModulePythonEngine: React.FC = () => {
             实时流速测算、跨仓运费-毛利优化与批量参数校验台
           </h2>
           <p className="mt-1 text-sm text-slate-600">
-            调整参数实时运行 4 组敏感性校验，支持直接在项目内运行 Python 代码并输出英文图例与数据表，或一键复制至外部环境执行。
+            调整参数实时运行 4 组敏感性校验，支持直接在项目内运行 Python 代码并输出英文图例与数据表；静态部署环境自动切换浏览器内置引擎，同样可直接出图。
           </p>
         </div>
 
@@ -624,6 +611,19 @@ export const ModulePythonEngine: React.FC = () => {
                   {runResult.durationMs}ms
                 </span>
               )}
+              {runResult && (
+                <span
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 bg-slate-100 rounded"
+                  title={
+                    engineMode === 'local'
+                      ? '静态部署环境无 Node 后端，已由浏览器内置 Python 兼容引擎执行并直接出图'
+                      : '由 Node 后端 Python 解释器执行'
+                  }
+                >
+                  <Cpu className="w-2.5 h-2.5" />
+                  {engineMode === 'local' ? '内置引擎' : 'Python 后端'}
+                </span>
+              )}
             </div>
 
             <div className="flex items-center gap-1 p-0.5 bg-slate-100 rounded-lg">
@@ -668,7 +668,7 @@ export const ModulePythonEngine: React.FC = () => {
                   点击「运行代码」在项目内执行 Python 仿真
                 </div>
                 <p className="mt-1 text-xs text-slate-500 max-w-sm">
-                  执行后将在输出窗口展示英文图标题/图例/坐标轴的可视化图表、跨仓调拨毛利优化表及标准输出日志；也可点击「复制代码」带到外部 Python 环境运行。
+                  执行后将在输出窗口展示英文图标题/图例/坐标轴的可视化图表、跨仓调拨毛利优化表及标准输出日志；部署环境无后端时由浏览器内置引擎直接计算，无需外部 Python。
                 </p>
                 <button
                   type="button"

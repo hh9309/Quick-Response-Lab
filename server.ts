@@ -16,6 +16,31 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
 
+const PYTHON_BINARIES =
+  process.platform === 'win32' ? ['python', 'py', 'python3'] : ['python3', 'python'];
+
+/** 依次尝试可用的 Python 解释器；全部缺失时抛出 ENOENT，由调用方回退处理 */
+async function execPythonScript(file: string) {
+  let lastError: unknown;
+  for (const bin of PYTHON_BINARIES) {
+    try {
+      return await execFileAsync(bin, [file], {
+        timeout: 20000,
+        maxBuffer: 4 * 1024 * 1024,
+        env: { ...process.env, PYTHONIOENCODING: 'utf-8', MPLBACKEND: 'Agg' },
+      });
+    } catch (err: unknown) {
+      const execErr = err as { code?: unknown };
+      if (execErr.code === 'ENOENT') {
+        lastError = err;
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastError;
+}
+
 function createAiClient() {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
@@ -288,11 +313,7 @@ ${snapshotSummary}`;
 
     try {
       await fs.writeFile(tmpFile, code, 'utf8');
-      const { stdout, stderr } = await execFileAsync('python3', [tmpFile], {
-        timeout: 5000,
-        maxBuffer: 1024 * 1024,
-        env: { ...process.env, PYTHONIOENCODING: 'utf-8' },
-      });
+      const { stdout, stderr } = await execPythonScript(tmpFile);
       const durationMs = Date.now() - startMs;
       res.json({
         exitCode: 0,
@@ -302,7 +323,14 @@ ${snapshotSummary}`;
       });
     } catch (err: unknown) {
       const durationMs = Date.now() - startMs;
-      const execErr = err as { code?: number; stdout?: string; stderr?: string; message?: string };
+      const execErr = err as { code?: number | string; stdout?: string; stderr?: string; message?: string };
+      if (execErr.code === 'ENOENT') {
+        res.status(503).json({
+          error: '运行环境未安装 Python 解释器，已切换为浏览器内置引擎执行。',
+          fallback: 'browser-engine',
+        });
+        return;
+      }
       res.status(200).json({
         exitCode: typeof execErr.code === 'number' ? execErr.code : 1,
         durationMs,
